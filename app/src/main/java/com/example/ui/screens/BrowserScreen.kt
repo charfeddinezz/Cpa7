@@ -1548,10 +1548,10 @@ fun BrowserScreen(
                                     javaScriptCanOpenWindowsAutomatically = true
                                     databaseEnabled = true
                                     setSupportMultipleWindows(true)
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                     userAgentString = if (isMobileUaMode) defaultMobileUa else defaultDesktopUa
 
-                                    safeBrowsingEnabled = false
+                                    safeBrowsingEnabled = true
                                     setGeolocationEnabled(true)
                                     allowFileAccess = false
                                     allowContentAccess = false
@@ -1599,7 +1599,7 @@ fun BrowserScreen(
 
                                 if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
                                     try {
-                                        WebSettingsCompat.setSafeBrowsingEnabled(this.settings, false)
+                                        WebSettingsCompat.setSafeBrowsingEnabled(this.settings, true)
                                     } catch (e: Exception) {}
                                 }
 
@@ -1704,7 +1704,7 @@ fun BrowserScreen(
                                     }
 
                                     override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-                                        try { callback?.invoke(origin, true, false) } catch (e: Exception) {}
+                                        try { callback?.invoke(origin, false, false) } catch (e: Exception) {}
                                     }
 
                                     // Containment: never let page JS dialogs stall automation — auto-resolve + log
@@ -1786,7 +1786,7 @@ fun BrowserScreen(
                                               @Suppress("DEPRECATION")
                                               allowUniversalAccessFromFileURLs = false
                                               userAgentString = view?.settings?.userAgentString ?: (if (isMobileUaMode) defaultMobileUa else defaultDesktopUa)
-                                              mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                              mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                           }
                                          try {
                                              val method = WebSettingsCompat::class.java.getMethod(
@@ -1858,7 +1858,7 @@ fun BrowserScreen(
                                                   "AndroidBridge"
                                               )
                                           } catch (_: Exception) {}
-                                          // Popup containment: auto-dismiss dialogs, deny permissions, no geolocation grant
+                                          // Popup containment: auto-dismiss dialogs and deny permissions.
                                           popupRelay.webChromeClient = object : WebChromeClient() {
                                               override fun onJsAlert(view: WebView?, url: String?, message: String?, result: android.webkit.JsResult?): Boolean {
                                                   try { result?.confirm() } catch (_: Exception) {}
@@ -1874,6 +1874,9 @@ fun BrowserScreen(
                                               }
                                               override fun onPermissionRequest(request: PermissionRequest?) {
                                                   try { request?.deny() } catch (_: Exception) {}
+                                              }
+                                              override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                                                  try { callback?.invoke(origin, false, false) } catch (_: Exception) {}
                                               }
                                           }
                                          try {

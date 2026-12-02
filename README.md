@@ -31,3 +31,11 @@ The project includes a Gradle task that builds the normal installable debug APK 
 ```
 
 The resulting file is `app-debug.apk` in the project root. In Google AI Studio, use the file explorer's Download/Export action to download this file; no USB device, ADB, or external upload is required.
+
+## Local data protection
+
+Android cloud backup and device-to-device backup are disabled because local app data may contain account and proxy credentials. Stored data will not automatically transfer to another device.
+
+The in-app browser enables Safe Browsing, blocks mixed HTTP content on secure pages, and denies website location requests by default. Some sites that depend on insecure embedded content or device location may not work.
+
+Starting a campaign now requires at least one enabled task with a valid HTTP(S) URL. The app does not silently enable disabled tasks or create and run default offers; startup failures are shown in the status and log.

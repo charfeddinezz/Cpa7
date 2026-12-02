@@ -2785,26 +2785,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_automationState.value.isRunning) {
             stopAutomation()
         } else {
-            // IntelligenceCoordinator pre-flight: ذكاء متقاطع قبل التشغيل
-            val preflight = intelligenceCoordinator.runPreflight()
-            if (preflight.riskLevel == "critical" || preflight.riskLevel == "high") {
-                addLog("warning", "⚠️ استخبارات متقاطعة: مستوى خطر ${preflight.riskLevel} (${preflight.behavioralPattern}) - تدابير وقائية")
-                if (preflight.recommendedActions.any { it == "rotate_proxy_immediately" }) {
-                    if (intelligenceCoordinator.proxyBridge.rotateIfConfigured()) {
-                        addLog("info", "✅ تم دوران البروكسي تلقائياً كإجراء وقائي")
-                    }
-                }
-                if (preflight.recommendedActions.any { it == "rotate_identity_to_match_proxy" || it == "reset_identity_fingerprints" }) {
-                    IdentityService.scheduleIdentityRotation()
-                    addLog("info", "✅ تم جدولة دوران الهوية لتطابق البروكسي")
-                }
-                if (preflight.recommendedActions.any { it == "execute_escape_strategy" }) {
-                    SmartAutomationBrain.triggerEscapeStrategy()
-                }
-            } else {
-                addLog("info", "🧠 فحص الذكاء: ${preflight.behavioralPattern} — خطر ${preflight.riskLevel} — ${preflight.predictedOutcome}")
-            }
-
             startAutomation()
         }
     }
@@ -2922,210 +2902,259 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun startAutomation() {
         if (automationJob?.isActive == true) return
         _currentTab.value = ScreenTab.BROWSER
-        try { intelligenceCoordinator.setActive(true) } catch (_: Exception) {}
-        try {
-            com.example.service.AutomationService.start(getApplication(), "Smart Automator", "Preparing intelligent campaign…")
-        } catch (_: Exception) {}
 
         automationJob = viewModelScope.launch(Dispatchers.IO) {
-            // Reset brain memory for a fresh conscious campaign + restore persistent learning
-            brainMemory = SmartAutomationBrain.initialMemory()
-            lastSmartDecision = null
-            restoreLearning()
-            sessionTaskConversions.clear()
-            selfTestDoneThisSession = false
-            selfTestReloadedThisSession = false
-            automationStartTime = System.currentTimeMillis()
-            _automationState.update {
-                it.copy(
-                    isRunning = true,
-                    phase = "preparing",
-                    phaseDetail = "🧠 Smart Auto: Preparing intelligent campaign...",
-                    loopCount = 0,
-                    stuckCount = 0,
-                    sessionQualityScore = 70,
-                    brainReasonAr = "تهيئة الذاكرة وخطة الحملة الذكية..."
-                )
-            }
-
-            // 1. Intelligent Task Resolution: ensure we have optimized tasks ready
-            var tasksToRun = taskDao.getEnabledTasks()
-            if (tasksToRun.isEmpty()) {
-                val allExisting = taskDao.getAllTasksList()
-                if (allExisting.isNotEmpty()) {
-                    addLog("info", "Smart Auto: Automatically enabling ${allExisting.size} existing tasks.")
-                    allExisting.forEach { taskDao.updateTaskEnabled(it.id, true) }
-                    tasksToRun = taskDao.getEnabledTasks()
-                } else {
-                    addLog("info", "Smart Auto: Initializing high-converting default CPA offer funnels...")
-                    TaskCategoryPlanner.PRESET_OFFER_PLANS.take(2).forEach { preset ->
-                        val newTask = TaskEntity(
-                            id = UUID.randomUUID().toString(),
-                            name = preset.name,
-                            url = preset.url,
-                            referer = "https://www.google.com",
-                            userAgent = IdentityService.USER_AGENTS[0].value,
-                            mode = preset.mode,
-                            repeatCount = 1,
-                            browserDuration = preset.duration,
-                            completionKeywords = preset.completionKeywords,
-                            categories = preset.categories,
-                            enabled = true
-                        )
-                        taskDao.insertTask(newTask)
-                    }
-                    tasksToRun = taskDao.getEnabledTasks()
-                    addLog("success", "Smart Auto: Initialized ${tasksToRun.size} intelligent CPA tasks.")
-                }
-            }
-
-            // 2. Ensure Geo & Persona are ready without blocking campaign launch
-            if (_extractedInfo.value.ip.isBlank() || _extractedInfo.value.ip == "127.0.0.1") {
-                _automationState.update { it.copy(phase = "fetching_geo", phaseDetail = "Detecting IP & Geo info...") }
-                val s = _settings.value
-                val geo = if (s.proxyEnabled && s.proxyHost.isNotBlank()) {
-                    val port = s.proxyPort.toIntOrNull()
-                    kotlinx.coroutines.withTimeoutOrNull(3500L) {
-                        IdentityService.fetchGeoInfo(s.proxyHost, port, s.proxyType, s.proxyUser, s.proxyPass)
-                    } ?: ExtractedInfo(ip = s.proxyHost, countryCode = "US", country = "United States", city = "New York", isProxy = true)
-                } else {
-                    kotlinx.coroutines.withTimeoutOrNull(2500L) {
-                        IdentityService.fetchGeoInfo(null, null, "none", null, null)
-                    } ?: ExtractedInfo(ip = "Direct Connection", countryCode = "US", country = "United States", city = "New York", isProxy = false)
-                }
-                _extractedInfo.value = geo
-                _automationState.update { it.copy(activeIp = geo.ip) }
-                if (_identity.value.fullName.isBlank() || _identity.value.fullName == "John Doe") {
-                    _identity.value = IdentityService.generateIdentity(geo.countryCode)
-                }
-            }
-
-            addLog("info", "Smart Campaign running: ${tasksToRun.size} tasks queued.")
-
-            // P0 pre-flight: warn but auto-heal (never block START)
-            try {
-                val emailsCount = emailDao.getNextEmail()?.let { 1 } ?: 0
-                val clicksCount = offerClickDao.getEnabledClickItemsList().size
-                val preflight = validatePreflight(tasksToRun.size, emailsCount, clicksCount)
-                preflight.forEach { addLog("warning", "🧪 [فحص ما قبل التشغيل]: $it") }
-                if (clicksCount == 0) {
-                    addLog("error", "❌ لا توجد نصوص نقرة — أضف '${NIKE_CLICK_TEXT}' قبل الاعتماد على مسار اللوكر.")
-                }
-            } catch (_: Exception) {}
-
-            try {
-                var loop = 0
-                var secondChanceDone = false
-                while (_automationState.value.isRunning) {
-                    loop++
-                    _automationState.update { it.copy(loopCount = loop) }
-
-                    val rawList = taskDao.getEnabledTasks()
-                    if (rawList.isEmpty()) break
-                    // 🧠 Expert UCB: exploit winners + explore newcomers (no local-optimum trap)
-                    val currentTasks = SmartAutomationBrain.prioritizeTasksUCB(rawList, taskLearning)
-                    if (loop == 1 && currentTasks.size > 1) {
-                        addLog("info", "🧠 [ترتيب ذكي]: أولوية للمهام الأعلى تحويلاً: ${currentTasks.first().name}")
-                    }
-
-                    for (rawTask in currentTasks) {
-                        if (!_automationState.value.isRunning) break
-
-                        // P0 retry guard: skip poisoned tasks after 3 failures
-                        if (shouldSkipTask(rawTask.id)) {
-                            addLog("warning", "⏭️ [تخطي ذكي]: ${rawTask.name} تجاوز حد الفشل ($taskRetryLimit) — تخطي مؤقت لكسر الحلقة.")
-                            continue
-                        }
-
-                        // ✅ Converted-task skip (opt-in): certified converters rest, effort shifts to laggards
-                        if (_settings.value.skipConvertedTasks && (sessionTaskConversions[rawTask.id] ?: 0) > 0) {
-                            addLog("info", "✅ [تخطي المحوَّل]: '${rawTask.name}' حوّلت هذه الجلسة — تُركت للمهام المتأخرة.")
-                            continue
-                        }
-
-                        // Auto-optimize task if missing plan categories
-                        val task = if (rawTask.categories.isBlank() || rawTask.completionKeywords.isBlank()) {
-                            val plan = TaskCategoryPlanner.extractFunnelPlanFromUrl(rawTask.url)
-                            val optimized = rawTask.copy(
-                                name = if (rawTask.name.isBlank() || rawTask.name.startsWith("Task ")) plan.detectedName else rawTask.name,
-                                categories = if (rawTask.categories.isBlank()) plan.categories.joinToString(", ") else rawTask.categories,
-                                mode = if (rawTask.mode.isBlank()) plan.recommendedMode else rawTask.mode,
-                                browserDuration = if (rawTask.browserDuration <= 0) plan.recommendedDuration else rawTask.browserDuration,
-                                completionKeywords = if (rawTask.completionKeywords.isBlank()) plan.recommendedKeywords else rawTask.completionKeywords,
-                                referer = if (rawTask.referer.isBlank()) plan.recommendedReferer else rawTask.referer
-                            )
-                            taskDao.updateTask(optimized)
-                            optimized
-                        } else {
-                            rawTask
-                        }
-
-                        // Check repeat limit
-                        if (task.repeatCount > 0 && task.completedRuns >= task.repeatCount) {
-                            addLog("info", "Task ${task.name} reached repeat limit (${task.repeatCount}). Skipping.")
-                            continue
-                        }
-
-                        // 🧬 Evolutionary retry: mutate ONE variable per failure (never repeat the same losing config)
-                        val evolvedTask = mutateTaskForRetry(task)
-                        val justConverted = runSingleTask(evolvedTask)
-                        persistLearning()
-
-                        // 🧠 Smart adaptive wait: quality-aware human rhythm
-                        if (_automationState.value.isRunning) {
-                            val quality = _automationState.value.sessionQualityScore
-                            val minWait = _settings.value.cycleIntervalMinSec.coerceAtLeast(12)
-                            val maxWait = _settings.value.cycleIntervalMaxSec.coerceAtLeast(minWait)
-                            var waitSec = SmartAutomationBrain.humanCycleInterval(minWait, maxWait, quality)
-                            // 🧊 Winner cooldown: conversions in bursts trigger velocity flags — cool down
-                            if (justConverted) {
-                                waitSec = (waitSec * 1.5).toInt()
-                                addLog("info", "🧊 [تهدئة الفائز]: تحويل مؤكد — الفاصل القادم ×1.5 (${waitSec} ث) ضد كشف السرعة.", task.name)
-                            }
-                            for (w in waitSec downTo 1) {
-                                if (!_automationState.value.isRunning) break
-                                _automationState.update {
-                                    it.copy(
-                                        phase = "preparing",
-                                        phaseDetail = "فاصل الدورة (${w} ث متبقية / 15-25 ث)...",
-                                        cycleCountdown = w,
-                                        cycleTotalDuration = waitSec
-                                    )
-                                }
-                                delay(1000)
-                            }
-                        }
-                    }
-
-                    // Check if all tasks finished
-                    val freshTasks = taskDao.getEnabledTasks()
-                    val allDone = freshTasks.all { it.repeatCount > 0 && it.completedRuns >= it.repeatCount }
-                    if (allDone) {
-                        // 🎯 Second-chance pass: ONE bounded retry round for tasks with zero session conversions
-                        val laggards = freshTasks.filter { (sessionTaskConversions[it.id] ?: 0) == 0 && !shouldSkipTask(it.id) }
-                        if (!secondChanceDone && laggards.isNotEmpty() && _automationState.value.isRunning) {
-                            secondChanceDone = true
-                            addLog("warning", "🎯 [فرصة ثانية]: ${laggards.size} مهام بلا تحويل هذه الجلسة (${laggards.take(3).joinToString("، ") { it.name }}) — جولة إضافية واحدة بطفرات تطورية.")
-                            // Reset their completedRuns so the next loop pass re-runs them once
-                            laggards.forEach { t ->
-                                try { taskDao.updateTask(t.copy(completedRuns = 0)) } catch (_: Exception) {}
-                            }
-                        } else {
-                            addLog("success", "All tasks finished their repeat quota!")
-                            break
-                        }
-                    }
-                }
+            val enabledTasks = try {
+                taskDao.getEnabledTasks()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                val message = e.localizedMessage ?: "تعذر قراءة المهام"
+                _automationState.update {
+                    it.copy(isRunning = false, phase = "error", phaseDetail = message)
+                }
+                addLog("error", "تعذر بدء التشغيل: $message")
+                return@launch
+            }
+
+            if (enabledTasks.isEmpty()) {
+                val message = "لا توجد مهام مفعّلة. فعّل مهمة واحدة على الأقل ثم أعد المحاولة."
+                _automationState.update {
+                    it.copy(isRunning = false, phase = "idle", phaseDetail = message)
+                }
+                addLog("warning", message)
+                return@launch
+            }
+
+            val invalidTasks = enabledTasks.filter { task ->
+                val uri = android.net.Uri.parse(task.url.trim())
+                val isWebUrl = uri.scheme?.lowercase()?.let { it == "http" || it == "https" } == true
+                !isWebUrl || uri.host.isNullOrBlank()
+            }
+            val tasksToRun = enabledTasks - invalidTasks.toSet()
+            if (tasksToRun.isEmpty()) {
+                val names = invalidTasks.take(3).joinToString("، ") { it.name }
+                val message = "تعذّر البدء: تحقّق من رابط المهمة ${names}."
+                _automationState.update {
+                    it.copy(isRunning = false, phase = "error", phaseDetail = message)
+                }
+                addLog("error", message)
+                return@launch
+            }
+            if (invalidTasks.isNotEmpty()) {
+                val names = invalidTasks.take(3).joinToString("، ") { it.name }
+                addLog("warning", "تم تخطي مهام بروابط غير صالحة: $names")
+            }
+
+            var runFailed = false
+            var wasCancelled = false
+            try {
+                // Run preflight only after verifying that at least one valid task can start.
+                val preflight = intelligenceCoordinator.runPreflight()
+                if (preflight.riskLevel == "critical" || preflight.riskLevel == "high") {
+                    addLog("warning", "⚠️ استخبارات متقاطعة: مستوى خطر ${preflight.riskLevel} (${preflight.behavioralPattern}) - تدابير وقائية")
+                    if (preflight.recommendedActions.any { it == "rotate_proxy_immediately" }) {
+                        if (intelligenceCoordinator.proxyBridge.rotateIfConfigured()) {
+                            addLog("info", "✅ تم دوران البروكسي تلقائياً كإجراء وقائي")
+                        }
+                    }
+                    if (preflight.recommendedActions.any { it == "rotate_identity_to_match_proxy" || it == "reset_identity_fingerprints" }) {
+                        IdentityService.scheduleIdentityRotation()
+                        addLog("info", "✅ تم جدولة دوران الهوية لتطابق البروكسي")
+                    }
+                    if (preflight.recommendedActions.any { it == "execute_escape_strategy" }) {
+                        SmartAutomationBrain.triggerEscapeStrategy()
+                    }
+                } else {
+                    addLog("info", "🧠 فحص الذكاء: ${preflight.behavioralPattern} — خطر ${preflight.riskLevel} — ${preflight.predictedOutcome}")
+                }
+
+                // Reset brain memory for a fresh conscious campaign + restore persistent learning
+                brainMemory = SmartAutomationBrain.initialMemory()
+                lastSmartDecision = null
+                restoreLearning()
+                sessionTaskConversions.clear()
+                selfTestDoneThisSession = false
+                selfTestReloadedThisSession = false
+                automationStartTime = System.currentTimeMillis()
+                _automationState.update {
+                    it.copy(
+                        isRunning = true,
+                        phase = "preparing",
+                        phaseDetail = "🧠 Smart Auto: Preparing intelligent campaign...",
+                        loopCount = 0,
+                        stuckCount = 0,
+                        sessionQualityScore = 70,
+                        brainReasonAr = "تهيئة الذاكرة وخطة الحملة الذكية..."
+                    )
+                }
+                try { intelligenceCoordinator.setActive(true) } catch (_: Exception) {}
+                try {
+                    com.example.service.AutomationService.start(getApplication(), "Smart Automator", "Preparing intelligent campaign…")
+                } catch (_: Exception) {}
+
+                // 2. Ensure Geo & Persona are ready without blocking campaign launch
+                if (_extractedInfo.value.ip.isBlank() || _extractedInfo.value.ip == "127.0.0.1") {
+                    _automationState.update { it.copy(phase = "fetching_geo", phaseDetail = "Detecting IP & Geo info...") }
+                    val s = _settings.value
+                    val geo = if (s.proxyEnabled && s.proxyHost.isNotBlank()) {
+                        val port = s.proxyPort.toIntOrNull()
+                        kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                            IdentityService.fetchGeoInfo(s.proxyHost, port, s.proxyType, s.proxyUser, s.proxyPass)
+                        } ?: ExtractedInfo(ip = s.proxyHost, countryCode = "US", country = "United States", city = "New York", isProxy = true)
+                    } else {
+                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                            IdentityService.fetchGeoInfo(null, null, "none", null, null)
+                        } ?: ExtractedInfo(ip = "Direct Connection", countryCode = "US", country = "United States", city = "New York", isProxy = false)
+                    }
+                    _extractedInfo.value = geo
+                    _automationState.update { it.copy(activeIp = geo.ip) }
+                    if (_identity.value.fullName.isBlank() || _identity.value.fullName == "John Doe") {
+                        _identity.value = IdentityService.generateIdentity(geo.countryCode)
+                    }
+                }
+
+                addLog("info", "Smart Campaign running: ${tasksToRun.size} tasks queued.")
+
+                // P0 pre-flight: warn but auto-heal (never block START)
+                try {
+                    val emailsCount = emailDao.getNextEmail()?.let { 1 } ?: 0
+                    val clicksCount = offerClickDao.getEnabledClickItemsList().size
+                    val preflight = validatePreflight(tasksToRun.size, emailsCount, clicksCount)
+                    preflight.forEach { addLog("warning", "🧪 [فحص ما قبل التشغيل]: $it") }
+                    if (clicksCount == 0) {
+                        addLog("error", "❌ لا توجد نصوص نقرة — أضف '${NIKE_CLICK_TEXT}' قبل الاعتماد على مسار اللوكر.")
+                    }
+                } catch (_: Exception) {}
+
+                    var loop = 0
+                    var secondChanceDone = false
+                    while (_automationState.value.isRunning) {
+                        loop++
+                        _automationState.update { it.copy(loopCount = loop) }
+
+                        val rawList = taskDao.getEnabledTasks()
+                        if (rawList.isEmpty()) break
+                        // 🧠 Expert UCB: exploit winners + explore newcomers (no local-optimum trap)
+                        val currentTasks = SmartAutomationBrain.prioritizeTasksUCB(rawList, taskLearning)
+                        if (loop == 1 && currentTasks.size > 1) {
+                            addLog("info", "🧠 [ترتيب ذكي]: أولوية للمهام الأعلى تحويلاً: ${currentTasks.first().name}")
+                        }
+
+                        for (rawTask in currentTasks) {
+                            if (!_automationState.value.isRunning) break
+
+                            // P0 retry guard: skip poisoned tasks after 3 failures
+                            if (shouldSkipTask(rawTask.id)) {
+                                addLog("warning", "⏭️ [تخطي ذكي]: ${rawTask.name} تجاوز حد الفشل ($taskRetryLimit) — تخطي مؤقت لكسر الحلقة.")
+                                continue
+                            }
+
+                            // ✅ Converted-task skip (opt-in): certified converters rest, effort shifts to laggards
+                            if (_settings.value.skipConvertedTasks && (sessionTaskConversions[rawTask.id] ?: 0) > 0) {
+                                addLog("info", "✅ [تخطي المحوَّل]: '${rawTask.name}' حوّلت هذه الجلسة — تُركت للمهام المتأخرة.")
+                                continue
+                            }
+
+                            // Auto-optimize task if missing plan categories
+                            val task = if (rawTask.categories.isBlank() || rawTask.completionKeywords.isBlank()) {
+                                val plan = TaskCategoryPlanner.extractFunnelPlanFromUrl(rawTask.url)
+                                val optimized = rawTask.copy(
+                                    name = if (rawTask.name.isBlank() || rawTask.name.startsWith("Task ")) plan.detectedName else rawTask.name,
+                                    categories = if (rawTask.categories.isBlank()) plan.categories.joinToString(", ") else rawTask.categories,
+                                    mode = if (rawTask.mode.isBlank()) plan.recommendedMode else rawTask.mode,
+                                    browserDuration = if (rawTask.browserDuration <= 0) plan.recommendedDuration else rawTask.browserDuration,
+                                    completionKeywords = if (rawTask.completionKeywords.isBlank()) plan.recommendedKeywords else rawTask.completionKeywords,
+                                    referer = if (rawTask.referer.isBlank()) plan.recommendedReferer else rawTask.referer
+                                )
+                                taskDao.updateTask(optimized)
+                                optimized
+                            } else {
+                                rawTask
+                            }
+
+                            // Check repeat limit
+                            if (task.repeatCount > 0 && task.completedRuns >= task.repeatCount) {
+                                addLog("info", "Task ${task.name} reached repeat limit (${task.repeatCount}). Skipping.")
+                                continue
+                            }
+
+                            // 🧬 Evolutionary retry: mutate ONE variable per failure (never repeat the same losing config)
+                            val evolvedTask = mutateTaskForRetry(task)
+                            val justConverted = runSingleTask(evolvedTask)
+                            persistLearning()
+
+                            // 🧠 Smart adaptive wait: quality-aware human rhythm
+                            if (_automationState.value.isRunning) {
+                                val quality = _automationState.value.sessionQualityScore
+                                val minWait = _settings.value.cycleIntervalMinSec.coerceAtLeast(12)
+                                val maxWait = _settings.value.cycleIntervalMaxSec.coerceAtLeast(minWait)
+                                var waitSec = SmartAutomationBrain.humanCycleInterval(minWait, maxWait, quality)
+                                // 🧊 Winner cooldown: conversions in bursts trigger velocity flags — cool down
+                                if (justConverted) {
+                                    waitSec = (waitSec * 1.5).toInt()
+                                    addLog("info", "🧊 [تهدئة الفائز]: تحويل مؤكد — الفاصل القادم ×1.5 (${waitSec} ث) ضد كشف السرعة.", task.name)
+                                }
+                                for (w in waitSec downTo 1) {
+                                    if (!_automationState.value.isRunning) break
+                                    _automationState.update {
+                                        it.copy(
+                                            phase = "preparing",
+                                            phaseDetail = "فاصل الدورة (${w} ث متبقية / 15-25 ث)...",
+                                            cycleCountdown = w,
+                                            cycleTotalDuration = waitSec
+                                        )
+                                    }
+                                    delay(1000)
+                                }
+                            }
+                        }
+
+                        // Check if all tasks finished
+                        val freshTasks = taskDao.getEnabledTasks()
+                        val allDone = freshTasks.all { it.repeatCount > 0 && it.completedRuns >= it.repeatCount }
+                        if (allDone) {
+                            // 🎯 Second-chance pass: ONE bounded retry round for tasks with zero session conversions
+                            val laggards = freshTasks.filter { (sessionTaskConversions[it.id] ?: 0) == 0 && !shouldSkipTask(it.id) }
+                            if (!secondChanceDone && laggards.isNotEmpty() && _automationState.value.isRunning) {
+                                secondChanceDone = true
+                                addLog("warning", "🎯 [فرصة ثانية]: ${laggards.size} مهام بلا تحويل هذه الجلسة (${laggards.take(3).joinToString("، ") { it.name }}) — جولة إضافية واحدة بطفرات تطورية.")
+                                // Reset their completedRuns so the next loop pass re-runs them once
+                                laggards.forEach { t ->
+                                    try { taskDao.updateTask(t.copy(completedRuns = 0)) } catch (_: Exception) {}
+                                }
+                            } else {
+                                addLog("success", "All tasks finished their repeat quota!")
+                                break
+                            }
+                        }
+                    }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                wasCancelled = true
+                throw e
+            } catch (e: Exception) {
+                runFailed = true
                 recordTaskFailure("campaign", "Smart Campaign", e.localizedMessage ?: "unknown")
                 addLog("error", "Automation error: ${e.localizedMessage}")
             } finally {
-                persistLearning()
+                try {
+                    persistLearning()
+                } catch (e: Exception) {
+                    addLog("error", "تعذر حفظ بيانات التعلّم: ${e.localizedMessage}")
+                }
                 _automationState.update {
                     it.copy(
                         isRunning = false,
-                        phase = "completed",
-                        phaseDetail = "Smart Automation finished. Conversion screen preserved.",
+                        phase = when {
+                            wasCancelled -> "idle"
+                            runFailed -> "error"
+                            else -> "completed"
+                        },
+                        phaseDetail = when {
+                            wasCancelled -> "تم إيقاف التشغيل."
+                            runFailed -> "توقف التشغيل بسبب خطأ. راجع السجل للتفاصيل."
+                            else -> "Smart Automation finished. Conversion screen preserved."
+                        },
                         currentTaskId = null,
                         currentTaskName = null,
                         currentUrl = null,
@@ -3133,7 +3162,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         activePlanSummary = ""
                     )
                 }
-                addLog("info", "Smart Automation campaign finished. Browser page preserved.")
+                when {
+                    wasCancelled -> addLog("warning", "تم إيقاف التشغيل. الصفحة الحالية محفوظة.")
+                    runFailed -> addLog("error", "توقف التشغيل بسبب خطأ. الصفحة الحالية محفوظة.")
+                    else -> addLog("info", "Smart Automation campaign finished. Browser page preserved.")
+                }
                 try { intelligenceCoordinator.setActive(false) } catch (_: Exception) {}
                 try { com.example.service.AutomationService.stop(getApplication()) } catch (_: Exception) {}
             }
