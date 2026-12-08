@@ -50,7 +50,7 @@ object SmartAutomationBrain {
 
     /** تأخير مضخم بتعزيز الأنسنة من المنسق (+0.8 ثانية لكل مستوى) */
     fun boostedDelay(baseMs: Long): Long =
-        baseMs + humanizationBoost.coerceIn(0, 5) * 800L
+        baseMs.coerceAtLeast(0L) + humanizationBoost.coerceIn(0, 5) * 800L
 
     fun increaseHumanizationFactor() {
         humanizationBoost = (humanizationBoost + 1).coerceAtMost(5)
@@ -130,15 +130,27 @@ object SmartAutomationBrain {
     private val BLOCK_KEYWORDS = listOf(
         "access denied", "forbidden", "403 forbidden", "your ip has been blocked",
         "suspicious activity", "unusual traffic", "please verify you are a human",
-        "attention required", "cloudflare ray", "error 1020", "ip banned"
+        "attention required", "cloudflare ray", "error 1020", "ip banned",
+        "too many requests", "rate limited", "rate limit", "slow down",
+        "temporarily blocked", "temporarily unavailable", "bot detected",
+        "automation detected", "automated traffic", "fingerprint rejected",
+        "fingerprint mismatch", "webdriver", "headless", "suspicious request",
+        "unusual activity", "request blocked", "request rejected", "ip address blocked",
+        "ip address has been blocked", "ddos protection", "browser check",
+        "challenge required", "forbidden access", "not acceptable"
     )
     private val CAPTCHA_KEYWORDS = listOf(
         "captcha", "recaptcha", "hcaptcha", "turnstile", "i'm not a robot",
-        "select all images", "verify you are human", "checkbox.*robot"
+        "select all images", "verify you are human", "checkbox.*robot",
+        "arkose", "funcaptcha", "geetest", "slider verification", "slide to verify",
+        "drag the slider", "press and hold", "prove you are human", "human verification",
+        "security challenge", "bot check", "verify your identity", "confirm you are human",
+        "not a robot", "robot check", "challenge-platform", "cf-challenge"
     )
     private val LOADING_KEYWORDS = listOf(
         "loading", "please wait", "redirecting", "verifying your browser",
-        "checking your browser", "just a moment"
+        "checking your browser", "just a moment", "processing", "almost there",
+        "verifying", "authenticating"
     )
     // عبارات التحويل النهائي المؤكد فقط (بدون كلمات عامة مثل reward أو welcome تظهر في بداية الموقع)
     private val CONFIRM_EXTRA = listOf(
@@ -150,6 +162,8 @@ object SmartAutomationBrain {
         "thank you", "thanks for", "congratulations", "successfully completed", "completed successfully",
         "order confirmed", "payment successful", "account created", "check your email",
         "verify your email", "confirmation sent", "welcome aboard", "you are in",
+        "request submitted", "submission successful", "reward credited", "claim submitted",
+        "application received", "your request has been received", "check your inbox",
         "félicitations", "merci pour", "gracias por", "danke für",
         "تم بنجاح", "مبروك", "تأكيد الطلب", "شكرا لك", "عملية ناجحة", "تم إرسال طلبك"
     )
@@ -578,7 +592,8 @@ object SmartAutomationBrain {
 
     // ── توقيت بشري تكيفي ومحاكاة الانتظار بين المراحل ──────────────────────
     fun adaptiveDelay(report: TaskCategoryPlanner.PageAnalysisReport, base: Long): Long {
-        val complexity = report.fieldsCount + report.buttonsCount + report.radioGroupsCount * 2 + report.selectCount * 2
+        val complexity = (report.fieldsCount + report.buttonsCount + report.radioGroupsCount * 2 + report.selectCount * 2)
+            .coerceAtLeast(0)
         val extra = min(complexity * 80L, 1800L)
         val jitter = Random.nextLong(250, 850)
         return boostedDelay(base + extra + jitter)
@@ -815,9 +830,12 @@ object SmartAutomationBrain {
         }
 
         fun snapshot(): Map<String, Pair<Int, Int>> =
-            seqs.entries.associate { it.key to Pair(it.value.wins, it.value.losses) }
+            seqs.entries.associate { (k, v) ->
+                k to synchronized(v) { Pair(v.wins, v.losses) }
+            }
 
         fun restore(snapshot: Map<String, Pair<Int, Int>>) {
+            seqs.clear()
             for ((k, v) in snapshot) {
                 if (k.isNotBlank() && k.contains(">")) seqs[k] = Seq(v.first.coerceAtLeast(0), v.second.coerceAtLeast(0))
             }
@@ -855,7 +873,7 @@ object SmartAutomationBrain {
                 out.add(AiIssue("missing-cta", "لا عناصر تفاعلية — إظهار الأزرار المخفية", "No interactive elements", "unhide-cta"))
             }
             out.add(AiIssue("overlay-trap", "فحص الطبقات الحاجبة للنقر", "Overlay trap scan", "kill-overlay"))
-            if (report.fieldsCount > 0 || report.unfilledRequiredCount > 0) {
+            if (report.fieldsCount > 0 || report.unfilledRequiredCount > 0 || report.buttonsCount > 0) {
                 out.add(AiIssue("locked-fields", "حقول/أزرار معطلة محتملة", "Locked fields", "form-unlock"))
             }
             if (report.buttonsCount > 0) {
@@ -879,8 +897,10 @@ object SmartAutomationBrain {
 
     fun sessionQuality(memory: BrainMemory, conversions: Int, runs: Int): Int {
         var score = 70
-        score -= memory.consecutiveNoProgress * 8
-        if (runs > 0) score += (conversions * 100 / (runs + 1)) / 4
+        val safeRuns = runs.coerceAtLeast(0)
+        val safeConversions = conversions.coerceIn(0, safeRuns)
+        score -= memory.consecutiveNoProgress.coerceAtLeast(0) * 8
+        if (safeRuns > 0) score += (safeConversions * 100 / (safeRuns + 1)) / 4
         if (memory.reloadAttemptsForUrl > 2) score -= 15
         return score.coerceIn(0, 100)
     }
@@ -965,7 +985,7 @@ object SmartAutomationBrain {
     fun confirmKeywordsSmart(configured: String): List<String> {
         val base = configured.split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }
         val merged = (base + CONFIRM_EXTRA).distinct()
-        return merged.take(14)
+        return merged.take(32)
     }
 
     // ══ خبرة متقدمة: استغلال مقابل استكشاف (UCB1) ═══════════════
@@ -1029,22 +1049,29 @@ object SmartAutomationBrain {
     fun scoreProxyForTask(
         successRate: Double, pingMs: Long, failCount: Int, lastFailAgeMin: Long, qualityScore: Int
     ): Double {
-        var score = successRate * 60.0
+        val safeSuccessRate = if (successRate.isFinite()) successRate.coerceIn(0.0, 1.0) else 0.0
+        val safePingMs = pingMs.coerceAtLeast(0L)
+        val safeFailCount = failCount.coerceAtLeast(0)
+        val safeLastFailAgeMin = lastFailAgeMin.coerceAtLeast(0L)
+        val safeQualityScore = qualityScore.coerceIn(0, 100)
+
+        var score = safeSuccessRate * 60.0
         score += when {
-            pingMs <= 0 -> 0.0
-            pingMs <= 400 -> 20.0
-            pingMs <= 1200 -> 12.0
-            pingMs <= 3000 -> 5.0
+            safePingMs <= 0 -> 0.0
+            safePingMs <= 400 -> 20.0
+            safePingMs <= 1200 -> 12.0
+            safePingMs <= 3000 -> 5.0
             else -> 0.0
         }
-        score += (qualityScore / 100.0) * 10.0
-        if (failCount > 0) {
+        score += (safeQualityScore / 100.0) * 10.0
+        if (safeFailCount > 0) {
             // عقوبة تتلاشى مع الزمن: فشل حديث = عقوبة كبيرة
-            val decay = kotlin.math.exp(-lastFailAgeMin / 30.0)
-            score -= failCount * 8.0 * decay
+            val decay = kotlin.math.exp(-safeLastFailAgeMin / 30.0)
+            score -= safeFailCount * 8.0 * decay
         }
         // Sticky bonus: لا تدور mid-funnel بدون سبب — يُطبق في AppViewModel
-        return score.coerceIn(0.0, 100.0)
+        val result = score.coerceIn(0.0, 100.0)
+        return if (result.isFinite()) result else 0.0
     }
 
     /** بذرة ثابتة لكل تكرار: نفس الجلسة = نفس البصمة، جلسة جديدة = بصمة جديدة */
@@ -1061,13 +1088,31 @@ object SmartAutomationBrain {
     ): List<String> {
         val issues = mutableListOf<String>()
         try {
-            val femaleNames = setOf("mary","patricia","jennifer","linda","elizabeth","barbara","susan","jessica","sarah","emily","emma","olivia")
-            val isFemaleName = femaleNames.contains(firstName.lowercase())
+            val nameKey = firstName.trim().lowercase()
+            val femaleNames = setOf(
+                "mary","patricia","jennifer","linda","elizabeth","barbara","susan","jessica","sarah",
+                "karen","lisa","nancy","betty","margaret","sandra","ashley","kimberly","emily","donna",
+                "michelle","carol","amanda","melissa","deborah","stephanie","rebecca","sharon","laura",
+                "cynthia","kathleen","amy","angela","emma","olivia"
+            )
+            val maleNames = setOf(
+                "james","john","robert","michael","william","david","richard","joseph","thomas","charles",
+                "daniel","matthew","anthony","mark","donald","steven","paul","andrew","joshua","kenneth",
+                "kevin","brian","george","timothy","ronald","jason","edward","jeffrey","ryan","jacob",
+                "gary","nicholas"
+            )
+            val isFemaleName = femaleNames.contains(nameKey)
+            val isMaleName = maleNames.contains(nameKey)
             val isFemaleGender = gender.equals("female", true)
-            if (isFemaleName != isFemaleGender) issues.add("gender-name mismatch")
+            if ((isFemaleName && !isFemaleGender) || (isMaleName && isFemaleGender)) {
+                issues.add("gender-name mismatch")
+            }
             val year = birthDate.substringBefore("-").toIntOrNull() ?: 1995
-            val age = 2026 - year
+            val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            val age = currentYear - year
             if (age < 18 || age > 70) issues.add("age out of range ($age)")
+            if (city.isBlank()) issues.add("city missing")
+            if (postalCode.isBlank()) issues.add("postal code missing")
             val digits = phone.filter { it.isDigit() }
             if (digits.length < 10) issues.add("phone too short")
         } catch (_: Exception) {}
@@ -1077,7 +1122,8 @@ object SmartAutomationBrain {
     /** حقائق الشخصية للاستبيان الممتد: إجابات متسقة عبر الصفحات */
     fun personaFacts(firstName: String, gender: String, birthDate: String, city: String): Map<String, String> {
         val year = birthDate.substringBefore("-").toIntOrNull() ?: 1995
-        val age = (2026 - year).coerceIn(18, 70)
+        val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        val age = (currentYear - year).coerceIn(18, 70)
         val ageBand = when {
             age <= 24 -> "18-24"
             age <= 34 -> "25-34"
@@ -1096,8 +1142,10 @@ object SmartAutomationBrain {
 
     /** منفعة المهمة: تحويل متوقع في الساعة مقابل حرق البروكسي */
     fun taskUtilityPerHour(successRate: Double, avgDurationSec: Int, proxyCost: Double = 1.0): Double {
-        if (avgDurationSec <= 0) return 0.0
-        return (successRate * 3600.0 / avgDurationSec) / proxyCost
+        if (avgDurationSec <= 0 || !successRate.isFinite() || !proxyCost.isFinite() || proxyCost <= 0.0) return 0.0
+        val safeSuccessRate = successRate.coerceIn(0.0, 1.0)
+        val result = (safeSuccessRate * 3600.0 / avgDurationSec) / proxyCost
+        return if (result.isFinite()) result else 0.0
     }
 
     /**

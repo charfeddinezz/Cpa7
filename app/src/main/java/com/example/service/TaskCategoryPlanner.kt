@@ -60,7 +60,8 @@ object TaskCategoryPlanner {
     /** يسجلها AppViewModel بعد كل مهمة: الفئات × هل تحولت */
     fun recordCategoryOutcome(categories: List<String>, converted: Boolean) {
         for (raw in categories) {
-            val key = raw.trim().lowercase().ifBlank { continue }
+            val key = categoryKey(raw)
+            if (key.isBlank()) continue
             val st = categoryStats.computeIfAbsent(key) { CategoryStats() }
             synchronized(st) {
                 st.runs++
@@ -71,7 +72,7 @@ object TaskCategoryPlanner {
 
     /** معدل تحويل الفئة — يستخدمه الترتيب الذكي والأولويات */
     fun categoryConversionRate(category: String): Double {
-        val st = categoryStats[category.trim().lowercase()] ?: return 0.5
+        val st = categoryStats[categoryKey(category)] ?: return 0.5
         synchronized(st) {
             if (st.runs == 0) return 0.5
             return st.conversions.toDouble() / st.runs.toDouble()
@@ -80,12 +81,24 @@ object TaskCategoryPlanner {
 
     /** لقطة للحفظ المستمر + استعادة */
     fun categoryStatsSnapshot(): Map<String, Pair<Int, Int>> =
-        categoryStats.entries.associate { it.key to Pair(it.value.runs, it.value.conversions) }
+        categoryStats.entries.associate { (k, v) ->
+            k to synchronized(v) { Pair(v.runs, v.conversions) }
+        }
 
     fun restoreCategoryStats(snapshot: Map<String, Pair<Int, Int>>) {
+        categoryStats.clear()
         for ((k, v) in snapshot) {
-            categoryStats[k] = CategoryStats(v.first, v.second)
+            val key = categoryKey(k)
+            if (key.isNotBlank()) {
+                categoryStats[key] = CategoryStats(v.first.coerceAtLeast(0), v.second.coerceAtLeast(0).coerceAtMost(v.first.coerceAtLeast(0)))
+            }
         }
+    }
+
+    private fun categoryKey(raw: String): String {
+        val normalized = raw.trim().lowercase()
+        if (normalized.isBlank()) return ""
+        return findDefinition(normalized)?.id ?: normalized
     }
 
     val PRESET_CATEGORIES = listOf(
@@ -805,7 +818,21 @@ object TaskCategoryPlanner {
             query.contains("l=") || fullText.contains("redirect") || fullText.contains("track") ||
             fullText.contains("click") || Regex("/\\d+/\\d+").containsMatchIn(path)
 
-        val isLockerHint = fullText.contains("locker") || fullText.contains("unlock") || fullText.contains("verify")
+        val cleanHost = host.removePrefix("www.")
+        val presetPlan = PRESET_OFFER_PLANS.firstOrNull { preset ->
+            val presetHost = try {
+                URI.create(preset.url).host.orEmpty().lowercase().removePrefix("www.")
+            } catch (_: Exception) { "" }
+            presetHost.isNotBlank() && presetHost == cleanHost
+        }
+        val presetCategories = presetPlan?.categories
+            ?.split(",", ";", "\n")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+
+        val isLockerHint = fullText.contains("locker") || fullText.contains("unlock") || fullText.contains("verify") ||
+            presetCategories.any { it.contains("locker", ignoreCase = true) }
 
         // Always include the comprehensive universal smart categories so that regardless of what
         // destination page a tracking link redirects to, the engine handles every step automatically.

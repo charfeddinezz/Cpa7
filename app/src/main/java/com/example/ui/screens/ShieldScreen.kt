@@ -203,6 +203,8 @@ fun ShieldScreen(
         item {
             SectionCard(title = "FINGERPRINT · البصمة", icon = Icons.Default.Visibility) {
                 InfoRow("Shield Version", "v${AutomationScriptBuilder.SHIELD_VERSION} (applied v${automationState.shieldVersionApplied})", isMonospace = true)
+                InfoRow("Protection Layers", "Navigator · Permissions · Client Hints · Storage · Network")
+                InfoRow("Consistency", "Seeded · Timezone · Language · Worker Sync")
                 InfoRow("Fingerprint Seed", "#${automationState.fingerprintSeed}", isMonospace = true)
                 InfoRow(
                     "Last Self-Test",

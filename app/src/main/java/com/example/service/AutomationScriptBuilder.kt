@@ -8,7 +8,7 @@ import org.json.JSONObject
 object AutomationScriptBuilder {
 
     /** نسخة الدرع — يرفعها المطور مع كل تقوية؛ المنسق يكشف الدرع القديم ويحذر */
-    const val SHIELD_VERSION: Int = 11
+    const val SHIELD_VERSION: Int = 12
 
     fun buildAntiDetectionScript(
         proxyIp: String = "",
@@ -623,9 +623,11 @@ object AutomationScriptBuilder {
         platform: __clientPlat,
         getHighEntropyValues: __cpaMaskNative(function(hints) {
           return Promise.resolve({
-            architecture: __isMobile ? 'arm' : 'x86',
+            architecture: __isMobile ? 'arm' : (__isMac ? 'arm' : 'x86'),
             bitness: '64',
             brands: this.brands,
+            formFactor: __isMobile ? 'Mobile' : 'Desktop',
+            fullVersion: __chromeFullVer,
             fullVersionList: [
               { brand: 'Chromium', version: __chromeFullVer },
               { brand: 'Not/A)Brand', version: '8.0.0.0' },
@@ -635,7 +637,8 @@ object AutomationScriptBuilder {
             model: __deviceModel,
             platform: __clientPlat,
             platformVersion: __platVer,
-            uaFullVersion: __chromeFullVer
+            uaFullVersion: __chromeFullVer,
+            wow64: false
           });
         }, 'getHighEntropyValues'),
         toJSON: __cpaMaskNative(function() {
@@ -1609,6 +1612,116 @@ object AutomationScriptBuilder {
   } catch(e) {}
 })();
 true;
+        """.trimIndent() + "\n;\n" + shieldHardeningV12Script()
+    }
+
+    private fun shieldHardeningV12Script(): String {
+        return """
+(function() {
+  function maskNative(fn, name) {
+    try { Object.defineProperty(fn, 'name', { value: name || fn.name || '', configurable: true }); } catch(e) {}
+    return fn;
+  }
+
+  function defineGetter(proto, inst, prop, getter) {
+    var masked = maskNative(getter, 'get ' + prop);
+    try {
+      if (inst && Object.prototype.hasOwnProperty.call(inst, prop)) {
+        try { delete inst[prop]; } catch(e) {}
+      }
+      if (proto) {
+        Object.defineProperty(proto, prop, { get: masked, enumerable: true, configurable: true });
+        return;
+      }
+    } catch(e) {}
+    try {
+      if (inst) Object.defineProperty(inst, prop, { get: masked, enumerable: true, configurable: true });
+    } catch(e2) {}
+  }
+
+  var navProto = (typeof Navigator !== 'undefined' && Navigator.prototype) ? Navigator.prototype : null;
+  defineGetter(navProto, navigator, 'appName', function() { return 'Netscape'; });
+  defineGetter(navProto, navigator, 'appCodeName', function() { return 'Mozilla'; });
+  defineGetter(navProto, navigator, 'product', function() { return 'Gecko'; });
+  defineGetter(navProto, navigator, 'cookieEnabled', function() { return true; });
+  defineGetter(navProto, navigator, 'webdriver', function() { return false; });
+  if (navProto) {
+    navProto.javaEnabled = maskNative(function() { return false; }, 'javaEnabled');
+  }
+
+  try {
+    var permissions = navigator.permissions;
+    if (permissions && permissions.query && !window.__cpaPermissionsShieldV12) {
+      Object.defineProperty(window, '__cpaPermissionsShieldV12', { value: true, enumerable: false, configurable: true });
+      var origQuery = permissions.query.bind(permissions);
+      var promptInsteadOfDenied = {
+        camera: true,
+        microphone: true,
+        notifications: true,
+        geolocation: true,
+        'clipboard-read': true,
+        'clipboard-write': true,
+        midi: true,
+        'screen-wake-lock': true,
+        'payment-handler': true,
+        'persistent-storage': true,
+        push: true,
+        'speaker-selection': true,
+        'window-management': true,
+        'local-fonts': true,
+        'idle-detection': true,
+        'storage-access': true
+      };
+      permissions.query = maskNative(function(params) {
+        var name = params && params.name ? String(params.name) : '';
+        return origQuery(params).then(function(status) {
+          if (!status || status.state !== 'denied' || !promptInsteadOfDenied[name]) return status;
+          return {
+            name: name,
+            state: 'prompt',
+            onchange: null,
+            addEventListener: function() {},
+            removeEventListener: function() {},
+            dispatchEvent: function() { return true; }
+          };
+        });
+      }, 'query');
+    }
+  } catch(e) {}
+
+  try {
+    if (window.Notification && window.Notification.permission === 'denied') {
+      Object.defineProperty(window.Notification, 'permission', { value: 'default', configurable: true });
+    }
+  } catch(e) {}
+
+  try {
+    var conn = navigator.connection;
+    if (conn) {
+      var connProto = Object.getPrototypeOf(conn) || conn;
+      var ua = (navigator.userAgent || '').toLowerCase();
+      var mobile = /android|iphone|ipad|mobile/.test(ua);
+      defineGetter(connProto, conn, 'type', function() { return mobile ? 'cellular' : 'wifi'; });
+      defineGetter(connProto, conn, 'effectiveType', function() { return '4g'; });
+      defineGetter(connProto, conn, 'downlinkMax', function() { return mobile ? 50 : 1000; });
+      defineGetter(connProto, conn, 'saveData', function() { return false; });
+    }
+  } catch(e) {}
+
+  try {
+    var storage = navigator.storage;
+    if (storage && storage.estimate) {
+      storage.estimate = maskNative(function() {
+        return Promise.resolve({ quota: 4294967296, usage: 0, usageDetails: {} });
+      }, 'estimate');
+    }
+    if (storage && storage.persisted) {
+      storage.persisted = maskNative(function() { return Promise.resolve(false); }, 'persisted');
+    }
+  } catch(e) {}
+
+})();
+true;
         """.trimIndent()
     }
 
@@ -2153,6 +2266,22 @@ true;
                   } catch(e) {}
                 }
                 ({ ok: n > 0, detail: 'pointer_fixed=' + n });
+            """.trimIndent()
+            "form-unlock" -> """
+                var n = 0;
+                var els = document.querySelectorAll('input, button, select, textarea, form, [inert]');
+                var attrs = ['disabled', 'readonly', 'aria-disabled', 'aria-readonly', 'inert'];
+                for (var i = 0; i < els.length; i++) {
+                  try {
+                    if (els[i].type === 'hidden') continue;
+                    for (var a = 0; a < attrs.length; a++) {
+                      if (els[i].hasAttribute(attrs[a])) { els[i].removeAttribute(attrs[a]); n++; }
+                    }
+                    if (els[i].disabled) { els[i].disabled = false; n++; }
+                    if (els[i].readOnly) { els[i].readOnly = false; n++; }
+                  } catch(e) {}
+                }
+                ({ ok: n > 0, detail: 'unlocked_controls=' + n });
             """.trimIndent()
             else -> """
                 var n = 0;
@@ -5144,7 +5273,7 @@ true;
           });
         }
 
-        // Step 3: Poll gracefully for up to 10 seconds to ensure locker opens and stays visible
+        // Step 3: Poll gracefully for up to 11 seconds to ensure locker opens and stays visible
         var triggerAttempts = 0;
         var triggerTimer = setInterval(function() {
           triggerAttempts++;
@@ -5162,7 +5291,7 @@ true;
             window.__cpa_locker_detected = true;
           }
 
-          if (!triggered && triggerAttempts < 18) return;
+          if (!triggered && triggerAttempts < 20) return;
           clearInterval(triggerTimer);
           window.__cpa_locker_activation_running = false;
 
@@ -5547,7 +5676,7 @@ true;
       dismissLandingOverlays();
 
       var offerTitle = (chosen.text || 'Locker Offer').trim();
-      var shortTitle = offerTitle.length > 34 ? offerTitle.substring(0, 34) + '...' : offerTitle;
+      var shortTitle = offerTitle.length > 30 ? offerTitle.substring(0, 30) + '...' : offerTitle;
       var offerUrl = resolveOfferUrl(chosen.href, chosen.element);
 
       // Stage 1: Human Reading & Visual Comparison of Locker Offers (750ms - 1350ms)
@@ -5756,6 +5885,7 @@ true;
     // Start continuous smart watcher (polls every 420ms + MutationObserver)
     if (!window.__cpa_locker_scanner_active) {
       window.__cpa_locker_scanner_active = true;
+      emitHumanStatus('waiting_for_locker_offers');
       if (window.AndroidBridge && typeof window.AndroidBridge.onLockerStatus === 'function') {
         window.AndroidBridge.onLockerStatus('🔍 مراقبة ذكية وبشرية لظهور عروض اللوكر...');
       }

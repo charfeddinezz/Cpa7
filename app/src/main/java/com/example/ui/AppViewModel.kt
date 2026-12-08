@@ -2616,7 +2616,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val asnFactor = try {
                 com.example.util.ProxyAsnIntel.factor(p.isp, p.host).first
             } catch (_: Exception) { 1.0 }
-            SmartAutomationBrain.scoreProxyForTask(
+            return SmartAutomationBrain.scoreProxyForTask(
                 successRate = if (p.status == "working") successRate.coerceAtLeast(0.6) else successRate,
                 pingMs = p.lastPingMs,
                 failCount = p.failCount,
@@ -2793,6 +2793,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (automationJob?.isActive == true) {
             stopAutomation(clearBrowser = false)
         }
+        if (!isValidWebUrl(task.url)) {
+            _automationState.update {
+                it.copy(isRunning = false, phase = "error", phaseDetail = "رابط المهمة غير صالح.")
+            }
+            addLog("error", "تعذّر تشغيل المهمة: رابط غير صالح.", task.name)
+            return
+        }
         _currentTab.value = ScreenTab.BROWSER
         automationJob = viewModelScope.launch(Dispatchers.IO) {
             _automationState.update {
@@ -2899,6 +2906,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isValidWebUrl(rawUrl: String): Boolean {
+        val uri = android.net.Uri.parse(rawUrl.trim())
+        val scheme = uri.scheme?.lowercase()
+        return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+    }
+
     fun startAutomation() {
         if (automationJob?.isActive == true) return
         _currentTab.value = ScreenTab.BROWSER
@@ -2926,12 +2939,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val invalidTasks = enabledTasks.filter { task ->
-                val uri = android.net.Uri.parse(task.url.trim())
-                val isWebUrl = uri.scheme?.lowercase()?.let { it == "http" || it == "https" } == true
-                !isWebUrl || uri.host.isNullOrBlank()
-            }
+            val invalidTasks = enabledTasks.filterNot { isValidWebUrl(it.url) }
             val tasksToRun = enabledTasks - invalidTasks.toSet()
+            val activeTaskIds = tasksToRun.map { it.id }.toSet()
             if (tasksToRun.isEmpty()) {
                 val names = invalidTasks.take(3).joinToString("، ") { it.name }
                 val message = "تعذّر البدء: تحقّق من رابط المهمة ${names}."
@@ -3034,6 +3044,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         _automationState.update { it.copy(loopCount = loop) }
 
                         val rawList = taskDao.getEnabledTasks()
+                            .filter { it.id in activeTaskIds && isValidWebUrl(it.url) }
                         if (rawList.isEmpty()) break
                         // 🧠 Expert UCB: exploit winners + explore newcomers (no local-optimum trap)
                         val currentTasks = SmartAutomationBrain.prioritizeTasksUCB(rawList, taskLearning)
@@ -3112,6 +3123,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
                         // Check if all tasks finished
                         val freshTasks = taskDao.getEnabledTasks()
+                            .filter { it.id in activeTaskIds && isValidWebUrl(it.url) }
                         val allDone = freshTasks.all { it.repeatCount > 0 && it.completedRuns >= it.repeatCount }
                         if (allDone) {
                             // 🎯 Second-chance pass: ONE bounded retry round for tasks with zero session conversions
@@ -3434,6 +3446,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var currentRunReferer: String = "https://www.google.com/"
 
     private suspend fun runSingleTask(task: TaskEntity): Boolean {
+        if (!isValidWebUrl(task.url)) {
+            addLog("error", "تم تخطي مهمة برابط غير صالح: ${task.url.take(120)}", task.name)
+            return false
+        }
         taskDao.updateTaskStatus(task.id, "running")
         val currentRunNumber = task.completedRuns + 1
         val parsedCats = TaskCategoryPlanner.parseCategories(task.categories)
@@ -3646,20 +3662,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // 6. Launch in Browser IMMEDIATELY so the website opens right away without pre-load delays!
-        _automationState.update {
-            it.copy(
-                phase = "browser",
-                humanActionStatusAr = "🌐 فتح الرابط وتحميل الموقع في المتصفح...",
-                phaseDetail = if (nextClickTarget != null) "Navigating to ${task.url} [Target: $nextClickTarget]..." else "Navigating to ${task.url}...",
-                shieldVersionApplied = AutomationScriptBuilder.SHIELD_VERSION
-            )
-        }
-        addLog(
-            "info",
-            "🛡️ [الدرع v${AutomationScriptBuilder.SHIELD_VERSION} + الجسر]: بصمة جهاز حقيقي مزروعة (منطقة=${geo.timezone} | لغة=${geo.language} | بذرة=${_automationState.value.fingerprintSeed} | UA=${ua.take(44)}...) — الجسر يفهم كل طلب (كاميرا/موقع/خطوط/ذاكرة/عمال) ويحوله للمزيف",
-            task.name
-        )
-
         val isTrackingUrl = task.url.contains(".php", ignoreCase = true) ||
             task.url.contains("id=", ignoreCase = true) ||
             task.url.contains("u=", ignoreCase = true) ||
@@ -3676,6 +3678,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             IdentityService.resolveUserAgent(task.userAgent, isMobileDefault = true)
         }
+
+        _automationState.update {
+            it.copy(
+                phase = "browser",
+                humanActionStatusAr = "🌐 فتح الرابط وتحميل الموقع في المتصفح...",
+                phaseDetail = if (nextClickTarget != null) "Navigating to ${task.url} [Target: $nextClickTarget]..." else "Navigating to ${task.url}...",
+                shieldVersionApplied = AutomationScriptBuilder.SHIELD_VERSION
+            )
+        }
+        addLog(
+            "info",
+            "🛡️ [الدرع v${AutomationScriptBuilder.SHIELD_VERSION} + الجسر]: بصمة جهاز حقيقي مزروعة (منطقة=${geo.timezone} | لغة=${geo.language} | بذرة=${_automationState.value.fingerprintSeed} | UA=${ua.take(44)}...) — الجسر يفهم كل طلب (كاميرا/موقع/خطوط/ذاكرة/عمال) ويحوله للمزيف",
+            task.name
+        )
 
         // Issue browser load command on Main thread so it is never dropped or reordered with ClearCacheAndStorage
         withContext(Dispatchers.Main) {

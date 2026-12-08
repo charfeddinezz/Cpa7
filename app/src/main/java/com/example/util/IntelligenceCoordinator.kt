@@ -170,9 +170,12 @@ object GeoIntel {
     }
 
     fun snapshot(): Map<String, Pair<Int, Int>> =
-        stats.entries.associate { it.key to Pair(it.value.runs, it.value.conversions) }
+        stats.entries.associate { (k, v) ->
+            k to synchronized(v) { Pair(v.runs, v.conversions) }
+        }
 
     fun restore(snapshot: Map<String, Pair<Int, Int>>) {
+        stats.clear()
         for ((k, v) in snapshot) {
             stats[normalize(k)] = Stat(v.first.coerceAtLeast(0), v.second.coerceAtLeast(0))
         }
@@ -748,11 +751,14 @@ class IntelligenceCoordinator(
     private data class ShieldReport(val ok: Boolean, val applied: Int, val current: Int)
 
     private fun analyzeShieldRecursive(): ShieldReport {
-        val applied = automationStateProvider?.invoke()?.shieldVersionApplied ?: 0
+        val state = automationStateProvider?.invoke()
+        val applied = state?.shieldVersionApplied ?: 0
         val current = try {
             com.example.service.AutomationScriptBuilder.SHIELD_VERSION
         } catch (_: Exception) { applied }
-        return ShieldReport(ok = applied == 0 || applied == current, applied = applied, current = current)
+        val running = state?.isRunning == true
+        val ok = applied == current || (applied == 0 && !running)
+        return ShieldReport(ok = ok, applied = applied, current = current)
     }
 
     private fun assessRiskLevel(
@@ -793,9 +799,12 @@ class IntelligenceCoordinator(
     private fun calculateSuccessRate(state: AutomationState): Double {
         val completed = state.completedThisSession.coerceAtLeast(0)
         val leads = state.leadsThisSession.coerceAtLeast(0)
-        val total = (completed + leads).coerceAtLeast(1)
-        val baseRate = completed.toDouble() / total.toDouble()
-        val qualityFactor = state.sessionQualityScore / 100.0
+        val baseRate = when {
+            completed > 0 -> (leads.toDouble() / completed.toDouble()).coerceIn(0.0, 1.0)
+            leads > 0 -> 1.0
+            else -> 0.5
+        }
+        val qualityFactor = (state.sessionQualityScore / 100.0).coerceIn(0.0, 1.0)
         return (baseRate * 0.7 + qualityFactor * 0.3).coerceIn(0.0, 1.0)
     }
 

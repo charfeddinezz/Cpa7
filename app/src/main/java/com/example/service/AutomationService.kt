@@ -25,13 +25,13 @@ class AutomationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: "Smart Automation running"
-                val text = intent.getStringExtra(EXTRA_TEXT) ?: "Preparing campaign…"
+                val title = intent.getStringExtra(EXTRA_TITLE)?.take(120).orEmpty().ifBlank { "Smart Automation running" }
+                val text = intent.getStringExtra(EXTRA_TEXT)?.take(240).orEmpty().ifBlank { "Preparing campaign…" }
                 startForeground(NOTIF_ID, buildNotification(title, text))
             }
             ACTION_UPDATE -> {
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: "Smart Automation running"
-                val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
+                val title = intent.getStringExtra(EXTRA_TITLE)?.take(120).orEmpty().ifBlank { "Smart Automation running" }
+                val text = intent.getStringExtra(EXTRA_TEXT)?.take(240).orEmpty()
                 notifyUpdate(title, text)
             }
             ACTION_STOP -> {
@@ -69,6 +69,10 @@ class AutomationService : Service() {
             .setContentIntent(launch)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 

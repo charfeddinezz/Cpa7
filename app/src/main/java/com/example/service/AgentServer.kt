@@ -65,26 +65,28 @@ object AgentServer {
         converted: Boolean,
         leadConfirmed: Boolean
     ): AgentScore {
+        val safeSteps = steps.coerceAtLeast(0)
+        val safeRepairs = repairs.coerceAtLeast(0)
         if (!converted) {
-            val total = (25 - (steps / 4).coerceAtMost(15) - (repairs * 2).coerceAtMost(10)).coerceAtLeast(0)
+            val total = (25 - (safeSteps / 4).coerceAtMost(15) - (safeRepairs * 2).coerceAtMost(10)).coerceAtLeast(0)
             return AgentScore(
                 total = total,
                 converted = false,
                 leadConfirmed = false,
-                steps = steps,
-                repairs = repairs,
+                steps = safeSteps,
+                repairs = safeRepairs,
                 grade = if (total >= 15) "D" else "F",
-                detailAr = "فشل التحويلة — المحاسبة صفرية التسامح: $steps خطوات و$repairs إصلاحاً دون تحويل."
+                detailAr = "فشل التحويلة — المحاسبة صفرية التسامح: $safeSteps خطوات و$safeRepairs إصلاحاً دون تحويل."
             )
         }
-        val efficiency = (10 - (steps / 6).coerceAtMost(6) - (repairs / 2).coerceAtMost(4)).coerceAtLeast(0)
+        val efficiency = (10 - (safeSteps / 6).coerceAtMost(6) - (safeRepairs / 2).coerceAtMost(4)).coerceAtLeast(0)
         val total = if (leadConfirmed) (90 + efficiency).coerceAtMost(100) else (70 + efficiency).coerceAtMost(89)
         return AgentScore(
             total = total,
             converted = true,
             leadConfirmed = leadConfirmed,
-            steps = steps,
-            repairs = repairs,
+            steps = safeSteps,
+            repairs = safeRepairs,
             grade = when {
                 total >= 95 -> "A+"
                 total >= 90 -> "A"
@@ -92,9 +94,9 @@ object AgentServer {
                 else -> "C"
             },
             detailAr = if (leadConfirmed) {
-                "تحويلة مؤكدة بالصيد 🏆 ($steps خطوات، $repairs إصلاحات) — وكيل ناجح."
+                "تحويلة مؤكدة بالصيد 🏆 ($safeSteps خطوات، $safeRepairs إصلاحات) — وكيل ناجح."
             } else {
-                "تحويلة بلا تأكيد صيد ($steps خطوات) — ناجح جزئياً."
+                "تحويلة بلا تأكيد صيد ($safeSteps خطوات) — ناجح جزئياً."
             }
         )
     }

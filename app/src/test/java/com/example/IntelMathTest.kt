@@ -116,6 +116,15 @@ class IntelMathTest {
         SmartAutomationBrain.SequenceIntel.restore(before)
     }
 
+    @Test
+    fun sequence_restore_removes_transient_entries() {
+        val before = SmartAutomationBrain.SequenceIntel.snapshot()
+        val trace = listOf("restore-a", "restore-b", "restore-c")
+        SmartAutomationBrain.SequenceIntel.record(trace, false)
+        SmartAutomationBrain.SequenceIntel.restore(before)
+        assertEquals(before, SmartAutomationBrain.SequenceIntel.snapshot())
+    }
+
     // ── Proxy scoring ──
 
     @Test
@@ -133,6 +142,18 @@ class IntelMathTest {
         val fresh = SmartAutomationBrain.scoreProxyForTask(0.8, 300, 3, 1, 80)
         val aged = SmartAutomationBrain.scoreProxyForTask(0.8, 300, 3, 5000, 80)
         assertTrue(aged > fresh)
+    }
+
+    @Test
+    fun proxy_scoring_sanitizes_poisoned_inputs_and_clamps_ranges() {
+        val poisoned = SmartAutomationBrain.scoreProxyForTask(Double.NaN, -50, -4, -99, 99999)
+        assertTrue(poisoned.isFinite())
+        assertTrue(poisoned in 0.0..100.0)
+        val infinite = SmartAutomationBrain.scoreProxyForTask(Double.POSITIVE_INFINITY, 300, 1, 1, 50)
+        assertTrue(infinite.isFinite())
+        val clamped = SmartAutomationBrain.scoreProxyForTask(99.0, 300, 0, 9999, 100)
+        val maximum = SmartAutomationBrain.scoreProxyForTask(1.0, 300, 0, 9999, 100)
+        assertEquals(maximum, clamped, 0.0)
     }
 
     // ── Offer text choice ──
@@ -199,6 +220,53 @@ class IntelMathTest {
         assertEquals(0.5, m["t"]!!.successRate, 0.0)
     }
 
+    @Test
+    fun challenge_and_block_detection_recognizes_modern_protections() {
+        val arkose = SmartAutomationBrain.decide(
+            report = TaskCategoryPlanner.PageAnalysisReport(url = "https://x.example", summary = "Arkose press and hold"),
+            rawJson = "",
+            configuredCategories = emptyList(),
+            activeClickTarget = null,
+            memory = SmartAutomationBrain.initialMemory()
+        )
+        assertEquals(SmartAutomationBrain.NextAction.WAIT_CAPTCHA, arkose.action)
+        val blocked = SmartAutomationBrain.decide(
+            report = TaskCategoryPlanner.PageAnalysisReport(url = "https://x.example", summary = "Bot detected"),
+            rawJson = "",
+            configuredCategories = emptyList(),
+            activeClickTarget = null,
+            memory = SmartAutomationBrain.initialMemory()
+        )
+        assertEquals(SmartAutomationBrain.NextAction.RELOAD_RETRY, blocked.action)
+        assertTrue(blocked.needsProxySwitch)
+        assertTrue(SmartAutomationBrain.confirmKeywordsSmart("").contains("reward credited"))
+    }
+
+    @Test
+    fun session_quality_clamps_invalid_counters() {
+        val memory = SmartAutomationBrain.initialMemory().copy(consecutiveNoProgress = -4)
+        val score = SmartAutomationBrain.sessionQuality(memory, conversions = 99, runs = 1)
+        val maxScore = SmartAutomationBrain.sessionQuality(memory, conversions = 1, runs = 1)
+        assertEquals(maxScore, score)
+        assertTrue(score in 0..100)
+    }
+
+    @Test
+    fun persona_consistency_accepts_known_names_and_checks_location_fields() {
+        val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) - 30
+        val valid = SmartAutomationBrain.personaConsistencyReport(
+            firstName = "Karen", gender = "female", birthDate = "$year-05-10",
+            city = "New York", postalCode = "10001", phone = "+1 (212) 555-1212"
+        )
+        assertTrue(valid.isEmpty())
+        val incomplete = SmartAutomationBrain.personaConsistencyReport(
+            firstName = "Karen", gender = "female", birthDate = "$year-05-10",
+            city = "", postalCode = "", phone = "+1 (212) 555-1212"
+        )
+        assertTrue(incomplete.contains("city missing"))
+        assertTrue(incomplete.contains("postal code missing"))
+    }
+
     // ── Category rates ──
 
     @Test
@@ -208,5 +276,15 @@ class IntelMathTest {
         TaskCategoryPlanner.recordCategoryOutcome(listOf("Offer_Click", "  "), true)
         assertEquals(1.0, TaskCategoryPlanner.categoryConversionRate("offer_click"), 0.0)
         TaskCategoryPlanner.restoreCategoryStats(before)
+    }
+
+    @Test
+    fun category_aliases_share_learning_and_restore_clears_transients() {
+        val before = TaskCategoryPlanner.categoryStatsSnapshot()
+        TaskCategoryPlanner.recordCategoryOutcome(listOf("Offer Click"), true)
+        assertEquals(1.0, TaskCategoryPlanner.categoryConversionRate("offer_click"), 0.0)
+        assertEquals(1.0, TaskCategoryPlanner.categoryConversionRate("Offer Click"), 0.0)
+        TaskCategoryPlanner.restoreCategoryStats(before)
+        assertEquals(before, TaskCategoryPlanner.categoryStatsSnapshot())
     }
 }

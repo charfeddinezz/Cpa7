@@ -78,7 +78,7 @@ object LogFileWriter {
         return try {
             val dir = logDir ?: return emptyList()
             (0 until KEEP_FILES).mapNotNull {
-                val f = File(dir, "session-$i.txt")
+                val f = File(dir, "session-$it.txt")
                 if (f.exists()) f else null
             }
         } catch (_: Exception) { emptyList() }

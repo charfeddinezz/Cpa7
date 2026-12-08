@@ -109,4 +109,38 @@ class AutomationHardeningTest {
         assertTrue(plan.categories.any { it.contains("Offer Click", ignoreCase = true) })
         assertEquals("mode1", plan.recommendedMode)
     }
+
+    @Test
+    fun shieldV12_hardensBrowserSurfaceAndConsistency() {
+        val script = AutomationScriptBuilder.buildAntiDetectionScript(
+            userAgent = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+            fingerprintSeed = 42L
+        )
+        assertEquals(12, AutomationScriptBuilder.SHIELD_VERSION)
+        assertTrue(script.contains("appCodeName"))
+        assertTrue(script.contains("javaEnabled"))
+        assertTrue(script.contains("cookieEnabled"))
+        assertTrue(script.contains("promptInsteadOfDenied"))
+        assertTrue(script.contains("'clipboard-read'"))
+        assertTrue(script.contains("'clipboard-write'"))
+        assertTrue(script.contains("'local-fonts'"))
+        assertTrue(script.contains("'idle-detection'"))
+        assertTrue(script.contains("formFactor"))
+        assertTrue(script.contains("fullVersion"))
+        assertTrue(script.contains("wow64"))
+        assertTrue(script.contains("downlinkMax"))
+        assertTrue(script.contains("storage.estimate"))
+        assertTrue(script.contains("4294967296"))
+    }
+
+    @Test
+    fun aiFormUnlock_removesDisabledReadonlyAndInertStates() {
+        val script = AutomationScriptBuilder.buildAiFixScript("form-unlock")
+        assertTrue(script.contains("readonly"))
+        assertTrue(script.contains("aria-disabled"))
+        assertTrue(script.contains("aria-readonly"))
+        assertTrue(script.contains("inert"))
+        assertTrue(script.contains("readOnly"))
+        assertTrue(script.contains("disabled"))
+    }
 }
