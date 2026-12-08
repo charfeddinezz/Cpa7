@@ -8,9 +8,9 @@
   "portsAttributes": {
     "3000": {
       "label": "OpenCode Web",
-      "onAutoForward": "openBrowser"
+      "onAutoForward": "openBrowser"   // ← يفتح المتصفح تلقائيًا عند اكتشاف المنفذ
     }
   },
   "postCreateCommand": "npm install -g opencode-ai@latest",
-  "postStartCommand": "bash .devcontainer/start-opencode.sh"
+  "postAttachCommand": "bash .devcontainer/start-opencode.sh"  // ← postAttach أفضل من postStart للفتح
 }
